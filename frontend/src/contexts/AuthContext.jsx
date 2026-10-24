@@ -22,9 +22,7 @@ export function AuthProvider({ children }) {
     setLoading(false);
   }, []);
 
-  const login = async (phone, password) => {
-    const res = await api.post('/auth/login', { phone, password });
-    const { token: t, user: u } = res.data;
+  const handleAuthSuccess = (t, u) => {
     setToken(t);
     setUser(u);
     localStorage.setItem('thekedaar_token', t);
@@ -33,15 +31,40 @@ export function AuthProvider({ children }) {
     router.push('/dashboard');
   };
 
+  const login = async (phone, password) => {
+    const res = await api.post('/auth/login', { phone, password });
+    const { token: t, user: u } = res.data;
+    handleAuthSuccess(t, u);
+  };
+
   const registerUser = async (name, phone, password, confirmPassword) => {
     const res = await api.post('/auth/register', { name, phone, password, confirmPassword });
     const { token: t, user: u } = res.data;
-    setToken(t);
-    setUser(u);
-    localStorage.setItem('thekedaar_token', t);
-    localStorage.setItem('thekedaar_user', JSON.stringify(u));
-    api.defaults.headers.common['Authorization'] = `Bearer ${t}`;
-    router.push('/dashboard');
+    handleAuthSuccess(t, u);
+  };
+
+  const sendOtp = async (phone) => {
+    const res = await api.post('/auth/otp/send', { phone });
+    return res.data;
+  };
+
+  const retryOtp = async (reqId, retryChannel = 11) => {
+    const res = await api.post('/auth/otp/retry', { reqId, retryChannel });
+    return res.data;
+  };
+
+  const verifyOtp = async (reqId, otp, name = '') => {
+    const res = await api.post('/auth/otp/verify', { reqId, otp, name });
+    const { token: t, user: u } = res.data;
+    handleAuthSuccess(t, u);
+    return res.data;
+  };
+
+  const verifyOtpToken = async (accessToken, name = '') => {
+    const res = await api.post('/auth/otp/verify-token', { accessToken, name });
+    const { token: t, user: u } = res.data;
+    handleAuthSuccess(t, u);
+    return res.data;
   };
 
   const logout = () => {
@@ -54,10 +77,24 @@ export function AuthProvider({ children }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, registerUser, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        token,
+        loading,
+        login,
+        registerUser,
+        sendOtp,
+        retryOtp,
+        verifyOtp,
+        verifyOtpToken,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
 }
 
 export const useAuth = () => useContext(AuthContext);
+

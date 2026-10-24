@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  KeyboardAvoidingView, Platform, ScrollView, Image, Modal, Pressable,
+  KeyboardAvoidingView, Platform, ScrollView, Image, Modal, Pressable, ActivityIndicator
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -11,33 +11,94 @@ import { Colors } from '../../theme/colors';
 import { SUPPORTED_LANGUAGES } from '../../i18n/translations';
 
 export default function RegisterScreen({ navigation }) {
-  const { register } = useAuth();
+  const { sendOtp, verifyOtp, retryOtp } = useAuth();
   const { lang, switchLang, t } = useLanguage();
-  const [form, setForm] = useState({ name: '', phone: '', password: '', confirmPassword: '' });
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
+  const insets = useSafeAreaInsets();
+
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+
+  // OTP state
+  const [otpSent, setOtpSent] = useState(false);
+  const [reqId, setReqId] = useState('');
+  const [otp, setOtp] = useState('');
+  const [countdown, setCountdown] = useState(0);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [langOpen, setLangOpen] = useState(false);
-  const insets = useSafeAreaInsets();
 
-  const set = (key) => (val) => setForm((f) => ({ ...f, [key]: val }));
+  const otpInputRef = useRef(null);
 
-  const handleRegister = async () => {
+  // Countdown timer for resend OTP
+  useEffect(() => {
+    let timer;
+    if (countdown > 0) {
+      timer = setInterval(() => {
+        setCountdown((c) => (c > 1 ? c - 1 : 0));
+      }, 1000);
+    }
+    return () => clearInterval(timer);
+  }, [countdown]);
+
+  const cleanPhone = (val) => val.replace(/\D/g, '').slice(0, 10);
+
+  const handleSendOtp = async () => {
     if (loading) return;
     setError('');
-    if (!form.name.trim() || !form.phone.trim() || !form.password || !form.confirmPassword) {
-      setError(t('fillAllFields'));
+
+    if (!name.trim() || name.trim().length < 2) {
+      setError(t('nameTooShort') || 'Name must be at least 2 characters');
       return;
     }
-    if (form.name.trim().length < 2) { setError(t('nameTooShort')); return; }
-    if (form.password.length < 6) { setError(t('passwordTooShort')); return; }
-    if (form.password !== form.confirmPassword) { setError(t('passwordMismatch')); return; }
+    const p = cleanPhone(phone);
+    if (p.length !== 10) {
+      setError(t('phoneTenDigits') || 'Please enter a valid 10-digit mobile number');
+      return;
+    }
+
     setLoading(true);
     try {
-      await register(form.name.trim(), form.phone.trim(), form.password, form.confirmPassword);
+      const data = await sendOtp(p);
+      setReqId(data.reqId);
+      setOtpSent(true);
+      setOtp('');
+      setCountdown(data.cooldownSeconds || 30);
+      setTimeout(() => otpInputRef.current?.focus(), 250);
     } catch (err) {
-      setError(err.response?.data?.error || t('registerError'));
+      setError(err.response?.data?.error || err.message || 'Failed to send OTP. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (loading || countdown > 0) return;
+    setError('');
+    setLoading(true);
+    try {
+      await retryOtp(reqId, 11);
+      setCountdown(30);
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || 'Failed to resend OTP. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyAndRegister = async () => {
+    if (loading) return;
+    setError('');
+    if (!otp.trim() || otp.trim().length < 4) {
+      setError(t('otpPlaceholder') || 'Please enter 4-digit OTP');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await verifyOtp(reqId, otp.trim(), name.trim());
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || 'Registration failed. Please check OTP.');
     } finally {
       setLoading(false);
     }
@@ -47,7 +108,7 @@ export default function RegisterScreen({ navigation }) {
 
   return (
     <View style={{ flex: 1 }}>
-      {/* Blue top bar */}
+      {/* Top Bar */}
       <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
         <View style={styles.topBarLeft}>
           <View style={styles.logoSmallWrap}>
@@ -83,111 +144,162 @@ export default function RegisterScreen({ navigation }) {
               style={styles.logoBig}
               resizeMode="contain"
             />
-            <Text style={styles.subtitle}>{t('registerSubtitle')}</Text>
+            <Text style={styles.subtitle}>
+              {otpSent
+                ? (t('enterOtpSentTo') || 'Enter OTP sent to your phone')
+                : (t('registerSubtitle') || 'Create your account in 30 seconds')}
+            </Text>
 
+            {/* Error Message */}
             {error ? (
               <View style={styles.errorBox}>
-                <Ionicons name="alert-circle" size={16} color={Colors.red} />
+                <Ionicons name="alert-circle" size={18} color={Colors.red} />
                 <Text style={styles.errorText}>{error}</Text>
               </View>
             ) : null}
 
-            {/* Name */}
-            <View style={styles.inputWrap}>
-              <Ionicons name="person-outline" size={20} color={Colors.primary} style={styles.inputIcon} />
-              <TextInput
-                style={styles.inputInner}
-                value={form.name}
-                onChangeText={set('name')}
-                placeholder={t('namePlaceholder')}
-                placeholderTextColor="#94a3b8"
-                returnKeyType="next"
-              />
-            </View>
+            {!otpSent ? (
+              // Step 1: Name and Phone Number
+              <View style={{ width: '100%' }}>
+                {/* Name */}
+                <View style={styles.inputWrap}>
+                  <Ionicons name="person-outline" size={20} color={Colors.primary} style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.inputInner}
+                    value={name}
+                    onChangeText={setName}
+                    placeholder={t('namePlaceholder') || 'Your Name / Contractor Name'}
+                    placeholderTextColor="#94a3b8"
+                    returnKeyType="next"
+                  />
+                </View>
 
-            {/* Phone */}
-            <View style={styles.inputWrap}>
-              <Ionicons name="call-outline" size={20} color={Colors.primary} style={styles.inputIcon} />
-              <TextInput
-                style={styles.inputInner}
-                value={form.phone}
-                onChangeText={set('phone')}
-                keyboardType="phone-pad"
-                placeholder={t('phonePlaceholder')}
-                placeholderTextColor="#94a3b8"
-                maxLength={10}
-                returnKeyType="next"
-              />
-            </View>
+                {/* Phone */}
+                <View style={styles.inputWrap}>
+                  <Text style={styles.prefixText}>+91</Text>
+                  <TextInput
+                    style={styles.inputInner}
+                    value={phone}
+                    onChangeText={(val) => setPhone(cleanPhone(val))}
+                    keyboardType="phone-pad"
+                    placeholder={t('phonePlaceholder') || '10-digit mobile number'}
+                    placeholderTextColor="#94a3b8"
+                    maxLength={10}
+                    returnKeyType="done"
+                    onSubmitEditing={handleSendOtp}
+                  />
+                </View>
 
-            {/* Password */}
-            <View style={styles.inputWrap}>
-              <Ionicons name="lock-closed-outline" size={20} color={Colors.primary} style={styles.inputIcon} />
-              <TextInput
-                style={styles.inputInner}
-                value={form.password}
-                onChangeText={set('password')}
-                secureTextEntry={!showPassword}
-                placeholder={t('password')}
-                placeholderTextColor="#94a3b8"
-                returnKeyType="next"
-              />
-              <TouchableOpacity onPress={() => setShowPassword((v) => !v)} style={styles.eyeBtn}>
-                <Ionicons
-                  name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                  size={20}
-                  color={Colors.gray400}
-                />
-              </TouchableOpacity>
-            </View>
+                {/* Submit Send OTP */}
+                <TouchableOpacity
+                  style={[styles.submitBtn, (loading || phone.length !== 10 || name.trim().length < 2) && { opacity: 0.7 }]}
+                  onPress={handleSendOtp}
+                  disabled={loading || phone.length !== 10 || name.trim().length < 2}
+                  activeOpacity={0.8}
+                >
+                  {loading ? (
+                    <ActivityIndicator size="small" color={Colors.white} />
+                  ) : (
+                    <>
+                      <Ionicons name="paper-plane-outline" size={20} color={Colors.white} />
+                      <Text style={styles.submitText}>{t('sendOtp') || 'Send OTP'}</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            ) : (
+              // Step 2: Verify OTP
+              <View style={{ width: '100%' }}>
+                {/* Phone Pill + Change Button */}
+                <View style={styles.phonePill}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Ionicons name="call" size={15} color={Colors.primary} />
+                    <Text style={styles.phonePillText}>+91 {phone}</Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setOtpSent(false);
+                      setOtp('');
+                      setError('');
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Text style={styles.changePhoneText}>{t('changeNumber') || 'Change'}</Text>
+                  </TouchableOpacity>
+                </View>
 
-            {/* Confirm Password */}
-            <View style={styles.inputWrap}>
-              <Ionicons name="shield-checkmark-outline" size={20} color={Colors.primary} style={styles.inputIcon} />
-              <TextInput
-                style={styles.inputInner}
-                value={form.confirmPassword}
-                onChangeText={set('confirmPassword')}
-                secureTextEntry={!showConfirm}
-                placeholder={t('confirmPasswordPlaceholder')}
-                placeholderTextColor="#94a3b8"
-                returnKeyType="done"
-                onSubmitEditing={handleRegister}
-              />
-              <TouchableOpacity onPress={() => setShowConfirm((v) => !v)} style={styles.eyeBtn}>
-                <Ionicons
-                  name={showConfirm ? 'eye-off-outline' : 'eye-outline'}
-                  size={20}
-                  color={Colors.gray400}
-                />
-              </TouchableOpacity>
-            </View>
+                {/* 4-digit OTP */}
+                <View style={[styles.inputWrap, { justifyContent: 'center' }]}>
+                  <Ionicons name="key-outline" size={20} color={Colors.primary} style={styles.inputIcon} />
+                  <TextInput
+                    ref={otpInputRef}
+                    style={[styles.inputInner, styles.otpInput]}
+                    value={otp}
+                    onChangeText={(val) => setOtp(val.replace(/\D/g, '').slice(0, 6))}
+                    keyboardType="number-pad"
+                    placeholder={t('otpPlaceholder') || '4-digit OTP'}
+                    placeholderTextColor="#94a3b8"
+                    maxLength={6}
+                    autoFocus
+                    returnKeyType="done"
+                    onSubmitEditing={handleVerifyAndRegister}
+                  />
+                </View>
 
-            <TouchableOpacity
-              style={[styles.submitBtn, loading && { opacity: 0.6 }]}
-              onPress={handleRegister}
-              disabled={loading}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="person-add-outline" size={20} color={Colors.white} />
-              <Text style={styles.submitText}>{loading ? t('registering') : t('registerBtn')}</Text>
-            </TouchableOpacity>
+                {/* Resend Timer & Button */}
+                <View style={styles.resendRow}>
+                  {countdown > 0 ? (
+                    <Text style={styles.countdownText}>
+                      {t('resendIn') ? t('resendIn').replace('{sec}', countdown) : `Resend OTP in ${countdown}s`}
+                    </Text>
+                  ) : (
+                    <TouchableOpacity onPress={handleResendOtp} disabled={loading}>
+                      <Text style={styles.resendBtnText}>{t('resendOtp') || 'Resend OTP'}</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {/* Verify & Create Account Button */}
+                <TouchableOpacity
+                  style={[styles.submitBtn, (loading || otp.length < 4) && { opacity: 0.7 }]}
+                  onPress={handleVerifyAndRegister}
+                  disabled={loading || otp.length < 4}
+                  activeOpacity={0.8}
+                >
+                  {loading ? (
+                    <ActivityIndicator size="small" color={Colors.white} />
+                  ) : (
+                    <>
+                      <Ionicons name="checkmark-circle-outline" size={20} color={Colors.white} />
+                      <Text style={styles.submitText}>
+                        {t('verifyAndRegister') || 'Verify & Create Account'}
+                      </Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
 
             <View style={styles.divider} />
 
-            <TouchableOpacity onPress={() => navigation.navigate('Login')} style={styles.linkRow}>
+            {/* Link to Login */}
+            <TouchableOpacity
+              onPress={() => navigation.navigate('Login')}
+              style={styles.linkRow}
+              activeOpacity={0.7}
+            >
               <Text style={styles.linkText}>
-                {t('haveAccount')}{' '}
-                <Text style={styles.linkAccent}>{t('loginBtn')}</Text>
+                {t('haveAccount') || 'Already have an account?'}{' '}
+                <Text style={styles.linkAccent}>{t('login') || 'Login'}</Text>
               </Text>
             </TouchableOpacity>
           </View>
 
-          <Text style={styles.footer}>{t('tagline')}</Text>
+          <Text style={styles.footer}>{t('tagline') || 'Attendance & Finance Management for Contractors'}</Text>
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* Language Selection Modal */}
+      {/* Language Modal */}
       <Modal
         visible={langOpen}
         transparent
@@ -202,27 +314,18 @@ export default function RegisterScreen({ navigation }) {
                 <Ionicons name="close" size={24} color={Colors.gray800} />
               </TouchableOpacity>
             </View>
-            <ScrollView
-              contentContainerStyle={styles.langList}
-              showsVerticalScrollIndicator={false}
-            >
+            <ScrollView contentContainerStyle={styles.langList} showsVerticalScrollIndicator={false}>
               {SUPPORTED_LANGUAGES.map((l) => (
                 <TouchableOpacity
                   key={l.code}
-                  style={[
-                    styles.langItem,
-                    lang === l.code && styles.langItemActive,
-                  ]}
+                  style={[styles.langItem, lang === l.code && styles.langItemActive]}
                   activeOpacity={0.7}
                   onPress={() => {
                     switchLang(l.code);
                     setLangOpen(false);
                   }}
                 >
-                  <Text style={[
-                    styles.langItemText,
-                    lang === l.code && styles.langItemTextActive,
-                  ]}>
+                  <Text style={[styles.langItemText, lang === l.code && styles.langItemTextActive]}>
                     {l.label}
                   </Text>
                   {lang === l.code && (
@@ -254,16 +357,21 @@ const styles = StyleSheet.create({
   },
   topBarLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   logoSmallWrap: {
-    width: 42, height: 42, borderRadius: 10,
+    width: 42,
+    height: 42,
+    borderRadius: 10,
     backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center', justifyContent: 'center',
-    overflow: 'hidden', padding: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    padding: 5,
   },
   logoSmall: { width: 32, height: 32 },
   topBarTitle: { fontSize: 22, fontWeight: '800', color: Colors.white, letterSpacing: -0.3 },
   langBtn: {
     backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 14, paddingVertical: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
     borderRadius: 20,
   },
   langBtnText: { color: Colors.white, fontWeight: '700', fontSize: 13 },
@@ -272,7 +380,7 @@ const styles = StyleSheet.create({
   scroll: {
     flexGrow: 1,
     paddingHorizontal: 20,
-    paddingTop: 28,
+    paddingTop: 32,
     paddingBottom: 40,
     alignItems: 'center',
     justifyContent: 'center',
@@ -283,7 +391,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.white,
     borderRadius: 20,
     padding: 24,
-    paddingTop: 24,
+    paddingTop: 28,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.08,
@@ -293,34 +401,86 @@ const styles = StyleSheet.create({
     borderColor: Colors.gray200,
     alignItems: 'center',
   },
-  logoBig: { width: 110, height: 74, marginBottom: 4 },
+  logoBig: { width: 130, height: 86, marginBottom: 6 },
   subtitle: {
-    fontSize: 14, color: Colors.gray500, marginBottom: 18,
-    textAlign: 'center', fontWeight: '500', lineHeight: 20,
+    fontSize: 14,
+    color: Colors.gray500,
+    marginBottom: 20,
+    textAlign: 'center',
+    fontWeight: '500',
+    lineHeight: 20,
   },
   errorBox: {
-    flexDirection: 'row', alignItems: 'flex-start', gap: 6,
-    backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fee2e2',
-    borderRadius: 10, padding: 10, marginBottom: 12, width: '100%',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fee2e2',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+    width: '100%',
   },
-  errorText: { color: Colors.red, fontSize: 13, flex: 1, lineHeight: 18 },
+  errorText: { color: Colors.red, fontSize: 13, flex: 1, lineHeight: 18, fontWeight: '500' },
+
+  phonePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 14,
+    width: '100%',
+  },
+  phonePillText: { fontSize: 15, fontWeight: '700', color: Colors.primary },
+  changePhoneText: { fontSize: 13, fontWeight: '700', color: Colors.primaryDark },
 
   inputWrap: {
-    flexDirection: 'row', alignItems: 'center',
-    borderWidth: 1.5, borderColor: '#e2e8f0',
-    borderRadius: 12, backgroundColor: '#f8fafc',
-    paddingHorizontal: 12, marginBottom: 12, width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: '#e2e8f0',
+    borderRadius: 12,
+    backgroundColor: '#f8fafc',
+    paddingHorizontal: 14,
+    marginBottom: 14,
+    width: '100%',
   },
+  prefixText: { fontSize: 16, fontWeight: '700', color: Colors.gray600, marginRight: 8 },
   inputIcon: { marginRight: 8 },
   inputInner: { flex: 1, paddingVertical: 13, fontSize: 16, color: Colors.gray800 },
-  eyeBtn: { padding: 4 },
+  otpInput: { letterSpacing: 8, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+
+  resendRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 16,
+    width: '100%',
+  },
+  countdownText: { fontSize: 13, color: Colors.gray500, fontWeight: '500' },
+  resendBtnText: { fontSize: 14, color: Colors.primary, fontWeight: '700' },
 
   submitBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    gap: 8, backgroundColor: Colors.primary, borderRadius: 12,
-    paddingVertical: 14, width: '100%', marginTop: 4, marginBottom: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Colors.primary,
+    borderRadius: 12,
+    paddingVertical: 14,
+    width: '100%',
+    marginBottom: 16,
     shadowColor: Colors.primary,
-    shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.3, shadowRadius: 6, elevation: 3,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 3,
   },
   submitText: { color: Colors.white, fontSize: 16, fontWeight: '700' },
 
@@ -331,7 +491,6 @@ const styles = StyleSheet.create({
 
   footer: { fontSize: 12, color: Colors.gray400, textAlign: 'center', marginTop: 20 },
 
-  // Modal styles
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
